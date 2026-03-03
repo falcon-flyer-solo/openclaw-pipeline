@@ -19,13 +19,57 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
+from alpaca.trading.client import TradingClient
+from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import OrderSide, TimeInForce
+
 PIPELINE_DIR = Path(__file__).resolve().parent
+OPENCLAW_DIR = Path.home() / ".openclaw"
+ENV_FILE = OPENCLAW_DIR / ".env"
 DB_PATH = PIPELINE_DIR / "trades.db"
+
+
+# ---------------------------------------------------------------------------
+# Environment & Alpaca
+# ---------------------------------------------------------------------------
+def load_env():
+    """Load .env file into os.environ."""
+    if not ENV_FILE.exists():
+        return
+    for line in ENV_FILE.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, _, val = line.partition("=")
+            os.environ.setdefault(key.strip(), val.strip())
+
+
+def get_trading_client() -> TradingClient:
+    load_env()
+    key = os.environ.get("ALPACA_API_KEY")
+    secret = os.environ.get("ALPACA_API_SECRET")
+    if not key or not secret:
+        print("Error: ALPACA_API_KEY and ALPACA_API_SECRET must be set")
+        sys.exit(1)
+    return TradingClient(key, secret, paper=True)
+
+
+def submit_and_wait(client: TradingClient, req: MarketOrderRequest, timeout: int = 15):
+    """Submit order and poll until filled or timeout."""
+    order = client.submit_order(req)
+    deadline = time.time() + timeout
+    while order.status.value not in ("filled", "cancelled", "expired", "rejected"):
+        if time.time() > deadline:
+            break
+        time.sleep(0.5)
+        order = client.get_order_by_id(order.id)
+    return order
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +100,8 @@ def get_db() -> sqlite3.Connection:
             entry_thesis TEXT,
             exit_reason TEXT,
             tags TEXT,
+            order_id TEXT,
+            exit_order_id TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
@@ -71,6 +117,12 @@ def get_db() -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_trades_strategy ON trades(strategy);
         CREATE INDEX IF NOT EXISTS idx_trades_entry_time ON trades(entry_time);
     """)
+    # Migrate: add order_id columns if missing (existing DBs)
+    cols = {row[1] for row in db.execute("PRAGMA table_info(trades)").fetchall()}
+    if "order_id" not in cols:
+        db.execute("ALTER TABLE trades ADD COLUMN order_id TEXT")
+    if "exit_order_id" not in cols:
+        db.execute("ALTER TABLE trades ADD COLUMN exit_order_id TEXT")
     return db
 
 
@@ -78,12 +130,11 @@ def get_db() -> sqlite3.Connection:
 # Commands
 # ---------------------------------------------------------------------------
 def cmd_open(args: list[str]) -> int:
-    """Log a new trade entry."""
-    parser = argparse.ArgumentParser(prog="trade_tool.py open", description="Log a new trade")
+    """Place an order on Alpaca, then log the trade on fill."""
+    parser = argparse.ArgumentParser(prog="trade_tool.py open", description="Place order & log trade")
     parser.add_argument("symbol", help="Ticker (e.g., BTC/USD)")
     parser.add_argument("side", choices=["buy", "sell", "short", "cover"], help="Trade side")
-    parser.add_argument("price", type=float, help="Entry price")
-    parser.add_argument("qty", type=float, help="Position size")
+    parser.add_argument("amount", help="Qty (number) or notional ($amount, e.g. $500)")
     parser.add_argument("--strategy", required=True, help="Strategy name")
     parser.add_argument("--thesis", required=True, help="Entry reasoning (why are you entering?)")
     parser.add_argument("--signal", choices=["watchtower", "newswire", "manual", "cron"], default="manual",
@@ -95,20 +146,59 @@ def cmd_open(args: list[str]) -> int:
     except SystemExit:
         return 1
 
+    # Determine order side
+    if parsed.side in ("buy", "cover"):
+        order_side = OrderSide.BUY
+    else:
+        order_side = OrderSide.SELL
+
+    # Parse qty vs notional
+    amount = str(parsed.amount)
+    params: dict = dict(symbol=parsed.symbol, side=order_side, time_in_force=TimeInForce.GTC)
+    if amount.startswith("$"):
+        params["notional"] = float(amount[1:].replace(",", ""))
+    else:
+        params["qty"] = float(amount)
+
+    # Submit order to Alpaca
+    client = get_trading_client()
+    req = MarketOrderRequest(**params)
+    print(f"Submitting {parsed.side.upper()} order for {parsed.symbol}...")
+
+    try:
+        order = submit_and_wait(client, req)
+    except Exception as e:
+        print(f"ORDER FAILED — Alpaca rejected the order: {e}")
+        print("Trade NOT logged.")
+        return 1
+
+    if order.status.value != "filled":
+        print(f"ORDER NOT FILLED — status: {order.status.value}")
+        print(f"Order ID: {order.id}")
+        print("Trade NOT logged. Check order status manually.")
+        return 1
+
+    # Order filled — log to database with actual fill data
+    fill_price = float(order.filled_avg_price)
+    fill_qty = float(order.filled_qty)
     now = datetime.now(timezone.utc).isoformat()
+
     db = get_db()
     cursor = db.execute(
         """INSERT INTO trades (strategy, symbol, side, entry_price, entry_qty, entry_time,
-                               status, signal_source, entry_thesis, tags, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)""",
-        (parsed.strategy, parsed.symbol, parsed.side, parsed.price, parsed.qty,
-         now, parsed.signal, parsed.thesis, parsed.tags or None, now, now),
+                               status, signal_source, entry_thesis, tags, order_id,
+                               created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)""",
+        (parsed.strategy, parsed.symbol, parsed.side, fill_price, fill_qty,
+         now, parsed.signal, parsed.thesis, parsed.tags or None, str(order.id), now, now),
     )
     db.commit()
     trade_id = cursor.lastrowid
 
     print(f"TRADE OPENED — #{trade_id}")
-    print(f"  Symbol: {parsed.symbol} | Side: {parsed.side} | Price: ${parsed.price:,.2f} | Qty: {parsed.qty}")
+    print(f"  Symbol: {parsed.symbol} | Side: {parsed.side}")
+    print(f"  Fill Price: ${fill_price:,.2f} | Fill Qty: {fill_qty}")
+    print(f"  Order ID: {order.id}")
     print(f"  Strategy: {parsed.strategy}")
     print(f"  Signal: {parsed.signal}")
     print(f"  Thesis: {parsed.thesis}")
@@ -119,10 +209,9 @@ def cmd_open(args: list[str]) -> int:
 
 
 def cmd_close(args: list[str]) -> int:
-    """Close a trade with exit reason and P&L calculation."""
+    """Place exit order on Alpaca, then update the trade record."""
     parser = argparse.ArgumentParser(prog="trade_tool.py close", description="Close a trade")
     parser.add_argument("id", type=int, help="Trade ID")
-    parser.add_argument("exit_price", type=float, help="Exit price")
     parser.add_argument("--reason", required=True, help="Exit reasoning (why are you exiting?)")
     parser.add_argument("--qty", type=float, default=None, help="Partial close qty (defaults to full)")
 
@@ -148,13 +237,53 @@ def cmd_close(args: list[str]) -> int:
     entry_price = trade["entry_price"]
     side = trade["side"]
 
-    # Calculate P&L
+    # Determine exit order side (opposite of entry)
     if side in ("buy", "cover"):
-        pnl_dollars = (parsed.exit_price - entry_price) * exit_qty
+        order_side = OrderSide.SELL
     else:
-        pnl_dollars = (entry_price - parsed.exit_price) * exit_qty
+        order_side = OrderSide.BUY
 
-    pnl_pct = ((parsed.exit_price - entry_price) / entry_price) * 100
+    # Submit exit order to Alpaca — use actual position qty for full close
+    client = get_trading_client()
+    if parsed.qty is None:
+        # Alpaca stores positions without slash (BTCUSD not BTC/USD)
+        pos_symbol = trade["symbol"].replace("/", "")
+        try:
+            pos = client.get_open_position(pos_symbol)
+            exit_qty = float(pos.qty)
+        except Exception:
+            pass  # fall back to DB qty
+    req = MarketOrderRequest(
+        symbol=trade["symbol"], side=order_side,
+        qty=exit_qty, time_in_force=TimeInForce.GTC,
+    )
+    print(f"Submitting exit order for trade #{parsed.id} ({trade['symbol']})...")
+
+    try:
+        order = submit_and_wait(client, req)
+    except Exception as e:
+        print(f"EXIT ORDER FAILED — Alpaca rejected the order: {e}")
+        print("Trade NOT closed.")
+        db.close()
+        return 1
+
+    if order.status.value != "filled":
+        print(f"EXIT ORDER NOT FILLED — status: {order.status.value}")
+        print(f"Order ID: {order.id}")
+        print("Trade NOT closed. Check order status manually.")
+        db.close()
+        return 1
+
+    # Order filled — calculate P&L from actual fill
+    exit_price = float(order.filled_avg_price)
+    filled_qty = float(order.filled_qty)
+
+    if side in ("buy", "cover"):
+        pnl_dollars = (exit_price - entry_price) * filled_qty
+    else:
+        pnl_dollars = (entry_price - exit_price) * filled_qty
+
+    pnl_pct = ((exit_price - entry_price) / entry_price) * 100
     if side in ("sell", "short"):
         pnl_pct = -pnl_pct
 
@@ -162,9 +291,10 @@ def cmd_close(args: list[str]) -> int:
     db.execute(
         """UPDATE trades SET exit_price = ?, exit_qty = ?, exit_time = ?,
                              pnl_dollars = ?, pnl_pct = ?, status = 'closed',
-                             exit_reason = ?, updated_at = ?
+                             exit_reason = ?, exit_order_id = ?, updated_at = ?
            WHERE id = ?""",
-        (parsed.exit_price, exit_qty, now, pnl_dollars, pnl_pct, parsed.reason, now, parsed.id),
+        (exit_price, filled_qty, now, pnl_dollars, pnl_pct, parsed.reason,
+         str(order.id), now, parsed.id),
     )
     db.commit()
 
@@ -176,7 +306,8 @@ def cmd_close(args: list[str]) -> int:
     pnl_sign = "+" if pnl_dollars >= 0 else ""
     print(f"TRADE CLOSED — #{parsed.id}")
     print(f"  Symbol: {trade['symbol']} | Side: {side}")
-    print(f"  Entry: ${entry_price:,.2f} -> Exit: ${parsed.exit_price:,.2f}")
+    print(f"  Entry: ${entry_price:,.2f} -> Exit: ${exit_price:,.2f}")
+    print(f"  Fill Qty: {filled_qty} | Order ID: {order.id}")
     print(f"  P&L: {pnl_sign}${pnl_dollars:,.2f} ({pnl_sign}{pnl_pct:.1f}%)")
     print(f"  Duration: {duration.days} days")
     print(f"  Reason: {parsed.reason}")
