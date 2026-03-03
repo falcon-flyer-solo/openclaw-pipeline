@@ -1,0 +1,25 @@
+[
+  {
+    "name": "btc-breaking",
+    "description": "Breaking BTC news from crypto feeds",
+    "filters": {
+      "currencies": [
+        "BTC"
+      ],
+      "keywords_include": [],
+      "keywords_exclude": [
+        "airdrop",
+        "meme",
+        "nft"
+      ],
+      "min_importance": "medium",
+      "kinds": []
+    },
+    "delivery": "immediate",
+    "max_alerts_per_hour": 3,
+    "digest_interval_minutes": 30,
+    "feeds": [],
+    "enabled": true,
+    "registered_at": "2026-03-03T02:16:47.708330+00:00"
+  }
+]

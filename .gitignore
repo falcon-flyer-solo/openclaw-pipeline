@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment
+.env
+
+# Database (runtime data)
+*.db
+*.db-shm
+*.db-wal
+
+# Runtime state
+newswire_seen.json
+
+# Logs
+*.log
+
+# OS
+.DS_Store

@@ -1,0 +1,70 @@
+[
+  {
+    "name": "btc-trend-sentiment",
+    "strategy_file": "btc-trend-sentiment.md",
+    "ticker": "BTC/USD",
+    "conditions": [
+      {
+        "indicator": "PRICE",
+        "timeframe": "1d",
+        "operator": ">",
+        "value": "EMA_50"
+      },
+      {
+        "indicator": "RSI_14",
+        "timeframe": "4h",
+        "operator": "<",
+        "value": 45
+      },
+      {
+        "indicator": "RSI_14",
+        "timeframe": "4h",
+        "operator": ">",
+        "value": 30
+      },
+      {
+        "indicator": "FEAR_GREED_INDEX",
+        "operator": "<",
+        "value": 40
+      }
+    ],
+    "card": "Buy BTC during uptrends when fear is elevated. The edge: crypto trends persist, but\npullbacks within trends trigger panic selling that creates entries. Combine EMA trend\nconfirmation with Fear & Greed < 40 to buy dips that the crowd is afraid of. Hold for\nthe swing back to greed. Targets 10-20% moves over 1-4 weeks.",
+    "execution_params": {
+      "order_type": "limit",
+      "entry_method": "scale_in",
+      "scale_levels": 2,
+      "scale_spacing_pct": 3,
+      "position_pct": 5,
+      "time_in_force": "gtc"
+    },
+    "risk_rules": {
+      "stop_loss_pct": 10,
+      "trailing_stop_pct": 12,
+      "trailing_stop_activate_pct": 8,
+      "max_position_pct": 15,
+      "max_portfolio_risk_pct": 2,
+      "time_stop_days": 28
+    },
+    "exit_params": {
+      "take_profit_levels": [
+        {
+          "pct": 50,
+          "at_gain_pct": 12
+        },
+        {
+          "pct": 50,
+          "at_gain_pct": 25
+        }
+      ],
+      "exit_method": "scale_out",
+      "sentiment_exit": {
+        "indicator": "FEAR_GREED_INDEX",
+        "operator": ">",
+        "value": 75,
+        "action": "exit_all"
+      }
+    },
+    "enabled": false,
+    "registered_at": "2026-03-03T01:41:06.407926+00:00"
+  }
+]

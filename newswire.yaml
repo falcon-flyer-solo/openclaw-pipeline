@@ -1,0 +1,135 @@
+# Newswire Configuration
+# Read by newswire.py on startup and on SIGHUP.
+# The newswire monitors news feeds and alerts Han when matching articles arrive.
+
+openclaw:
+  hooks_url: "http://127.0.0.1:18789/hooks/agent"
+  hooks_token_env: "OPENCLAW_HOOKS_TOKEN"
+  deliver: true
+  channel: "discord"
+  model: "openrouter/google/gemini-2.5-flash"
+  timeout_seconds: 90
+
+polling:
+  interval_seconds: 90    # 1.5 min — faster than watchtower's 15 min
+  startup_check: true
+
+digest:
+  interval_seconds: 1800  # 30 min default flush
+
+rate_limit:
+  max_immediate_per_hour: 5  # per watch
+
+dedup:
+  window_hours: 24
+  state_file: "newswire_seen.json"  # relative to pipeline dir
+
+# Feed sources
+feeds:
+  coindesk-rss:
+    enabled: true
+    type: "rss"
+    url: "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    default_importance: "medium"
+
+  theblock-rss:
+    enabled: true
+    type: "rss"
+    url: "https://www.theblock.co/rss.xml"
+    default_importance: "medium"
+
+  reuters-rss:
+    enabled: true
+    type: "rss"
+    url: "https://feeds.reuters.com/reuters/businessNews"
+    default_importance: "medium"
+
+  cointelegraph-rss:
+    enabled: true
+    type: "rss"
+    url: "https://cointelegraph.com/rss"
+    default_importance: "medium"
+
+  decrypt-rss:
+    enabled: true
+    type: "rss"
+    url: "https://decrypt.co/feed"
+    default_importance: "medium"
+
+  bitcoinmagazine-rss:
+    enabled: true
+    type: "rss"
+    url: "https://bitcoinmagazine.com/.rss/full/"
+    default_importance: "medium"
+
+# Keyword-based importance scoring (replaces CryptoPanic vote system)
+importance_keywords:
+  important:
+    - SEC
+    - CFTC
+    - hack
+    - exploit
+    - breach
+    - insolvency
+    - bankruptcy
+    - ban
+    - lawsuit
+    - crash
+    - Fed
+    - FOMC
+    - rate cut
+    - rate hike
+    - liquidation
+    - rug pull
+  medium:
+    - ETF
+    - whale
+    - institutional
+    - halving
+    - regulation
+    - inflation
+
+# LLM-based importance scoring (runs after dedup, only on new articles)
+scoring:
+  enabled: true
+  model: "gpt-4.1-nano"
+  api_base: "https://api.openai.com/v1"
+  api_key_env: "OPENAI_API_KEY"
+  timeout_seconds: 15
+  max_articles_per_batch: 20
+  prompt: |
+    You are a crypto/financial news importance classifier for a trading bot.
+    Rate each article as: "low", "medium", or "important".
+
+    - "important": Regulatory actions (SEC, CFTC), hacks/exploits, exchange failures,
+      Fed/FOMC decisions, large liquidations, ETF approvals/rejections, major price moves (>5%).
+    - "medium": ETF flows, whale movements, institutional adoption, notable technical
+      developments, earnings from crypto companies, moderate market analysis.
+    - "low": Opinion pieces, general commentary, minor altcoin news, promotional content,
+      routine updates, educational articles.
+
+    Respond with ONLY a JSON array: [{"id": "...", "importance": "..."}]
+    One object per article, same order. No markdown, no explanation.
+
+# Known crypto tickers for RSS currency detection
+known_tickers:
+  - BTC
+  - ETH
+  - SOL
+  - DOGE
+  - AVAX
+  - LINK
+  - XRP
+  - ADA
+  - DOT
+  - LTC
+  - UNI
+  - AAVE
+  - SHIB
+  - PEPE
+
+logging:
+  level: "INFO"
+  file: "/home/cole/.openclaw/pipeline/newswire.log"
+  max_bytes: 5242880  # 5 MB
+  backup_count: 3

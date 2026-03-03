@@ -1,0 +1,30 @@
+# Watchtower Configuration
+# This file is read by watchtower.py on startup and on SIGHUP.
+# The watchtower monitors strategy signal filters and alerts Han when conditions fire.
+
+openclaw:
+  hooks_url: "http://127.0.0.1:18789/hooks/agent"
+  hooks_token_env: "OPENCLAW_HOOKS_TOKEN"  # reads from environment
+  deliver: true
+  channel: "discord"
+  model: "openrouter/google/gemini-2.5-flash"  # cheap model for alert analysis
+  timeout_seconds: 90
+
+polling:
+  interval_seconds: 900  # 15 minutes
+  startup_check: true    # run one check immediately on start
+
+strategies_dir: "/home/cole/.openclaw/workspace/strategies"
+
+# Data sources beyond Alpaca
+feeds:
+  fear_greed:
+    enabled: true
+    url: "https://api.alternative.me/fng/"
+    cache_seconds: 3600  # F&G updates ~daily, no need to hammer it
+
+logging:
+  level: "INFO"
+  file: "/home/cole/.openclaw/pipeline/watchtower.log"
+  max_bytes: 5242880  # 5 MB
+  backup_count: 3
